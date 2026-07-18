@@ -1,0 +1,72 @@
+name: auto-release
+
+on:
+  push:
+    branches:
+      - release
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release branch
+        uses: actions/checkout@v4
+        with:
+          ref: release
+          fetch-depth: 0
+
+      - name: Select latest reachable version tag
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION="$(git tag --merged origin/release --list 'v[0-9]*.[0-9]*' --sort=-version:refname | sed -n '1p')"
+          if [[ -z "$VERSION" ]]; then
+            echo "No version tags found on release." >&2
+            exit 1
+          fi
+          echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Selected $VERSION"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Aseprite (${{ steps.version.outputs.tag }})
+        env:
+          VERSION: ${{ steps.version.outputs.tag }}
+        run: ./docker/build.sh "$VERSION"
+
+      - name: Verify build output
+        run: |
+          test -x output/aseprite
+          ./output/aseprite --version
+
+      - name: Package release artifact
+        id: package
+        env:
+          VERSION: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ARTIFACT="aseprite-${VERSION}-linux-x64"
+          mkdir -p "$ARTIFACT"
+          cp -a output "$ARTIFACT/output"
+          cp docker/install.sh "$ARTIFACT/install.sh"
+          chmod +x "$ARTIFACT/install.sh"
+          zip -r "${ARTIFACT}.zip" "$ARTIFACT"
+          echo "artifact=${ARTIFACT}.zip" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${ARTIFACT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: ${{ steps.package.outputs.artifact }}
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Aseprite ${{ steps.version.outputs.tag }} (self-built)
+          files: ${{ steps.package.outputs.artifact }}
